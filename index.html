@@ -134,10 +134,10 @@ button,input,select{font:inherit;color:inherit}.num{font-variant-numeric:tabular
   <div id="slist"></div>
   <div class="acts" style="margin-top:14px"><button class="btn" id="sadd">+ Ajouter une charge</button><span style="flex:1"></span><button class="btn pri" id="ssave">Enregistrer les réglages</button></div>
  </div>
- <div class="card"><h2>Sauvegarde et transfert</h2><p class="lbl" style="margin-top:6px">Exporte tes données dans un fichier, puis importe-le dans une autre version de l'app (Claude, ordinateur, GitHub Pages). L'import ajoute les opérations manquantes sans créer de doublons.</p>
+ <div class="card"><h2>Sauvegarde et transfert</h2><p class="lbl" style="margin-top:6px">Exporte tes données dans un fichier, puis importe-le dans un autre appareil (téléphone, ordinateur). L'import ajoute les opérations manquantes sans créer de doublons.</p>
   <div class="acts" style="margin-top:12px"><button class="btn" id="exp">Exporter mes données</button><button class="btn pri" id="imp">Importer un fichier</button><input type="file" id="impf" accept=".json,application/json" hidden></div>
  </div>
- <p class="lbl">Dans Claude, tes données sont enregistrées sur ton compte Claude, dans un espace privé que toi seul peux lire. Ailleurs, elles restent dans ce navigateur, sur cet appareil.</p>
+ <p class="lbl">Tes données restent dans ce navigateur, sur cet appareil. Pense à exporter une sauvegarde de temps en temps.</p>
 </div></section>
 </main>
 
@@ -213,7 +213,7 @@ async function init(){
  if(!(window.claude&&window.claude.use)){sync('Mode local : tes données restent sur cet appareil.');return}
  const tm=setTimeout(()=>sync('Connexion lente… tes données vont se synchroniser.'),10000);
  try{const[db,us]=await Promise.all([claude.use('db'),claude.use('user')]);const id=us?await us.id():null;
-  if(!db||!id){clearTimeout(tm);sync('Mode local : connecte-toi à Claude pour synchroniser tes appareils.');return}
+  if(!db||!id){clearTimeout(tm);sync('Mode local : tes données restent sur cet appareil.');return}
   C=db.collection('data/users/'+id);let first=true;
   C.onSnapshot(s=>{
    if(!s.metadata.fromCache){clearTimeout(tm);sync('')}
