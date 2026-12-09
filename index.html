@@ -106,7 +106,7 @@ button,input,select{font:inherit;color:inherit}.num{font-variant-numeric:tabular
 .empty{padding:28px;text-align:center;color:var(--mute)}
 </style>
 <section id="v-hist" class="view band" hidden><div class="wrap" style="max-width:780px">
- <div class="filters"><input id="hq" type="search" placeholder="Chercher un motif, une catégorie…" aria-label="Recherche"><select id="hf" aria-label="Filtre"><option value="">Tout</option><option value="out">Dépenses</option><option value="in">Entrées</option><option value="save">Épargne</option></select></div>
+ <div class="filters"><input id="hq" type="search" placeholder="Chercher un motif, une catégorie…" aria-label="Recherche"><select id="hf" aria-label="Filtre"><option value="">Tout</option><option value="out">Dépenses</option><option value="in">Entrées</option><option value="save">Épargne</option><option value="unsave">Retraits d'épargne</option></select></div>
  <div id="hlist"></div>
 </div></section>
 
@@ -155,7 +155,7 @@ dialog{border:0;border-radius:18px;padding:0;width:min(480px,94vw);background:va
 <dialog id="dlg"><form id="frm">
  <h2 id="dt">Nouvelle opération</h2>
  <div class="seg" role="radiogroup" aria-label="Type">
-  <label><input type="radio" name="t" value="out"><span>Dépense</span></label><label><input type="radio" name="t" value="in"><span>Entrée</span></label><label><input type="radio" name="t" value="save"><span>Épargne</span></label>
+  <label><input type="radio" name="t" value="out"><span>Dépense</span></label><label><input type="radio" name="t" value="in"><span>Entrée</span></label><label><input type="radio" name="t" value="save"><span>Épargne</span></label><label><input type="radio" name="t" value="unsave"><span>Retrait</span></label>
  </div>
  <label class="fld">Montant (F CFA)<input id="fa" inputmode="numeric" autocomplete="off" required></label>
  <label class="fld" id="fcw">Catégorie<select id="fc"></select></label>
@@ -231,7 +231,10 @@ function calc(m){
  const mo=months[m]||{tx:[]},tx=mo.tx||[],end=mEnd(m),td=today();
  const sal=tx.find(t=>t.t==='in'&&t.c==='salaire');
  const start=mo.start||START0[m]||(sal&&sal.d<=end&&sal.d>=m+'-01'?sal.d:m+'-01');
- const inc=sum(tx.filter(t=>t.t==='in')),out=sum(tx.filter(t=>t.t==='out')),saved=sum(tx.filter(t=>t.t==='save'));
+ // retrait (unsave) = dépense payée avec l'épargne : baisse l'épargne, ne touche pas au portefeuille
+ const inc=sum(tx.filter(t=>t.t==='in')),dep=sum(tx.filter(t=>t.t==='save')),uns=sum(tx.filter(t=>t.t==='unsave'));
+ const out=sum(tx.filter(t=>t.t==='out'))+uns,saved=dep-uns;
+ let bank=0;for(const mm in months)if(mm<=m)for(const t of (months[mm].tx||[]))bank+=t.t==='save'?t.a:t.t==='unsave'?-t.a:0;
  const other=sum(tx.filter(t=>t.t==='in'&&t.c!=='salaire'));
  const ch=cfg.charges.map(c=>{const ts=tx.filter(t=>t.t==='out'&&t.c===c.id),o={...c,ts,spent:sum(ts),budget:c.amount};
   if(c.kind==='jour'){const wd=days(start,end,isWork),rem=wd.filter(d=>d>td);o.wd=wd.length;o.el=wd.length-rem.length;
@@ -248,7 +251,7 @@ function calc(m){
  const nom=cfg.charges.reduce((s,c)=>s+c.amount,0),goal=saveAmt(),g1=goal,g2=0;
  const plan=cfg.salary;const libreBud=cfg.salary-nom-goal;
  const libreOut=sum(tx.filter(t=>t.t==='out'&&!isCharge(t.c)));
- return{m,tx,sal,start,end,inc,out,saved,other,ch,chBud,extra,g1,g2,goal,plan,libreBud,libreOut,wallet:inc-out-saved};
+ return{m,tx,sal,start,end,inc,out,saved,other,ch,chBud,extra,g1,g2,goal,plan,libreBud,libreOut,dep,uns,bank,wallet:inc-out-saved};
 }
 
 /* ---- rendu ---- */
@@ -287,21 +290,21 @@ function home(k){
  todoActs=[];const it=[];
  if(k.sal){k.ch.forEach(c=>{if(c.kind==='unique'&&c.spent<c.amount){todoActs.push({t:'out',c:c.id,a:c.amount-c.spent});it.push(`${esc(c.name)} : ${fmt(c.amount-c.spent)}`)}
    if(c.kind==='weekend'){const miss=c.we.filter(d=>d<=td&&!c.paid.has(d));if(miss.length){todoActs.push({t:'out',c:c.id,a:c.unit,d:miss[0]});it.push(`${esc(c.name)} du ${dl(miss[0])}${miss.length>1?` (+${miss.length-1} autre${miss.length>2?'s':''})`:''}`)}}});
-  if(k.saved<k.goal){todoActs.push({t:'save',c:'epargne',a:k.goal-k.saved});it.push(`Mettre ${fmt(k.goal-k.saved)} de côté`)}}
+  if(k.dep<k.goal){todoActs.push({t:'save',c:'epargne',a:k.goal-k.dep});it.push(`Mettre ${fmt(k.goal-k.dep)} de côté`)}}
  $('#todo').innerHTML=`<h2>À régler</h2>`+(!k.sal?`<p class="lbl" style="margin-top:8px">La liste apparaît dès que ton salaire est déclaré.</p>`:it.length?`<ul class="todo">${it.map((x,i)=>`<li><span>${x}</span><button class="btn sm" data-todo="${i}">Régler</button></li>`).join('')}</ul>`:`<p class="okk" style="margin-top:8px">Tout est réglé pour ce mois.</p>`);
- const sp=Math.min(100,k.saved/Math.max(1,k.goal)*100);
- $('#save').innerHTML=`<div class="ch-h"><h2>Épargne</h2><span class="num">${fmt(k.saved)} <span class="lbl">/ ${fmt(k.goal)}</span></span></div><div class="meter"><i style="width:${sp}%;background:var(--acc)"></i></div><p class="split">Montant fixe chaque mois, calculé sur ton salaire.</p><div class="acts"><button class="btn sm" data-add="save">Mettre de côté</button></div>`;
+ const sp=Math.min(100,k.dep/Math.max(1,k.goal)*100);
+ $('#save').innerHTML=`<div class="ch-h"><h2>Épargne</h2><span class="num">${fmt(k.dep)} <span class="lbl">/ ${fmt(k.goal)}</span></span></div><div class="meter"><i style="width:${sp}%;background:var(--acc)"></i></div><p class="split">Mis de côté ce mois-ci, sur un objectif fixe calculé sur ton salaire.</p>${k.uns?`<p class="warn">Retiré ce mois-ci : ${fmt(k.uns)}</p>`:''}<p class="rest">Total de ton épargne : <b class="num">${fmt(k.bank)}</b></p>${k.bank<0?`<p class="warn">Tu as retiré plus que ce que tu avais mis de côté.</p>`:''}<div class="acts"><button class="btn sm" data-add="save">Mettre de côté</button><button class="btn sm" data-add="unsave">Retirer de l'épargne</button></div>`;
  const lr=k.libreBud-k.libreOut,lp=Math.min(100,k.libreOut/Math.max(1,k.libreBud)*100);
  $('#libre').innerHTML=`<div class="ch-h"><h2>Argent libre</h2><span class="num">${fmt(k.libreOut)} <span class="lbl">/ ${fmt(k.libreBud)}</span></span></div><p class="split" style="margin:4px 0 0">Ce qui reste du salaire une fois les charges fixes et l'épargne enlevées. Il sert à tout le reste : sorties, vêtements, santé, famille, imprévus.</p><div class="meter"><i class="${lr<0?'over':''}" style="width:${lp}%"></i></div><p class="${lr<0?'warn':'split'}">${lr<0?`Dépassé de ${fmt(-lr)} : ça touche ton épargne.`:`Il te reste ${fmt(lr)} pour les imprévus et petits plaisirs.`}</p>${k.other||k.extra?`<p class="split">Hors budget ce mois : ${k.other?`${fmt(k.other)} d'entrées en plus`:''}${k.other&&k.extra?' · ':''}${k.extra?`${fmt(k.extra)} d'offrande non utilisée`:''}. Tu décides où les mettre.</p>`:''}`;
 }
-function txRow(t){const cls=t.t==='in'?'in':t.t==='save'?'sv':'';return`<button class="tx" data-tx="${esc(t.id)}"><span class="w"><b>${esc(catName(t.c))}</b><span>${esc(t.m||'Sans motif')}</span></span><span class="a num ${cls}">${t.t==='in'?'+':'−'} ${fmt(t.a)}</span></button>`}
+function txRow(t){const cls=t.t==='in'?'in':t.t==='save'||t.t==='unsave'?'sv':'';return`<button class="tx" data-tx="${esc(t.id)}"><span class="w"><b>${esc(catName(t.c))}${t.t==='unsave'?' · payé avec l\'épargne':''}</b><span>${esc(t.m||'Sans motif')}</span></span><span class="a num ${cls}">${t.t==='in'?'+':'−'} ${fmt(t.a)}</span></button>`}
 function hist(k){const q=$('#hq').value.trim().toLowerCase(),f=$('#hf').value;
  const l=k.tx.filter(t=>(!f||t.t===f)&&(!q||(catName(t.c)+' '+(t.m||'')).toLowerCase().includes(q))).sort((a,b)=>b.d.localeCompare(a.d)||(b.at||0)-(a.at||0));
  if(!l.length){$('#hlist').innerHTML=`<p class="empty">${k.tx.length?'Aucun résultat.':'Aucune opération ce mois-ci. Utilise « + Dépense » ou « + Entrée ».'}</p>`;return}
  const g={};l.forEach(t=>(g[t.d]=g[t.d]||[]).push(t));
  $('#hlist').innerHTML=Object.keys(g).map(d=>`<div class="day"><p>${['Dimanche','Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi'][pd(d).getDay()]} ${dl(d)}</p>${g[d].map(txRow).join('')}</div>`).join('');
 }
-function bilan(k){const by={};k.tx.filter(t=>t.t==='out').forEach(t=>by[t.c]=(by[t.c]||0)+t.a);
+function bilan(k){const by={};k.tx.filter(t=>t.t==='out'||t.t==='unsave').forEach(t=>by[t.c]=(by[t.c]||0)+t.a);
  const r=Object.entries(by).sort((a,b)=>b[1]-a[1]),mx=r.length?r[0][1]:1;
  const ib={};k.tx.filter(t=>t.t==='in').forEach(t=>ib[t.c]=(ib[t.c]||0)+t.a);
  const pm=shift(cur,-1),p=months[pm]?calc(pm):null;
@@ -329,14 +332,14 @@ function cats(t,sel){const l=t==='in'?INC:t==='save'?[['epargne','Épargne']]:[.
 function openForm(p={}){edit=p.id?p:null;const t=p.t||'out';
  document.querySelector(`input[name=t][value="${t}"]`).checked=true;cats(t,p.c);
  $('#fa').value=p.a?nf.format(p.a):'';$('#fm').value=p.m||'';$('#fd').value=p.d||(cur===today().slice(0,7)?today():cur+'-01');
- $('#dt').textContent=edit?"Modifier l'opération":t==='in'?'Nouvelle entrée':t==='save'?'Mettre de côté':'Nouvelle dépense';
+ $('#dt').textContent=edit?"Modifier l'opération":t==='in'?'Nouvelle entrée':t==='save'?'Mettre de côté':t==='unsave'?"Dépense payée avec l'épargne":'Nouvelle dépense';
  $('#fdel').hidden=!edit;$('#dlg').showModal();if(!p.a)setTimeout(()=>$('#fa').focus(),50)}
 $$('input[name=t]').forEach(r=>r.addEventListener('change',()=>cats(r.value)));
 $('#fa').addEventListener('input',e=>{const n=N(e.target.value);e.target.value=n?nf.format(n):''});
 $('#frm').addEventListener('submit',e=>{e.preventDefault();const a=N($('#fa').value),d=$('#fd').value;if(!a||!d){$('#fa').focus();return}
  const t=document.querySelector('input[name=t]:checked').value;
  const tx={id:edit?edit.id:uid(),t,a,c:t==='save'?'epargne':$('#fc').value,m:$('#fm').value.trim(),d,at:edit?edit.at:Date.now()};
- if(edit)delTx(edit.id);addTx(tx);$('#dlg').close();cur=d.slice(0,7);render();toast(edit?'Modifié.':t==='in'?'Entrée enregistrée.':t==='save'?'Épargne enregistrée.':'Dépense enregistrée.')});
+ if(edit)delTx(edit.id);addTx(tx);$('#dlg').close();cur=d.slice(0,7);render();toast(edit?'Modifié.':t==='in'?'Entrée enregistrée.':t==='save'?'Épargne enregistrée.':t==='unsave'?"Retrait d'épargne enregistré.":'Dépense enregistrée.')});
 $('#fx').onclick=()=>$('#dlg').close();
 $('#fdel').onclick=()=>{const t=delTx(edit.id);$('#dlg').close();render();toast('Opération supprimée.',()=>addTx(t))};
 $('#tundo').onclick=()=>{if(undo)undo();undo=null;$('#toast').hidden=true};
@@ -347,7 +350,7 @@ $('#slist').addEventListener('change',e=>{if(e.target.classList.contains('sk')){
 $('#ssave').onclick=()=>{readSett();cfg=clone(draft);put('config',cfg);draft=null;sett();toast('Réglages enregistrés.')};
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
  if(d.v){view=d.v;if(view==='set')draft=null;render()}
- else if(d.add)openForm({t:d.add,a:d.add==='save'?Math.max(0,calc(cur).goal-calc(cur).saved)||'':''});
+ else if(d.add){const k=calc(cur);openForm({t:d.add,c:d.add==='unsave'?'autre':undefined,a:d.add==='save'?Math.max(0,k.goal-k.dep)||'':''})}
  else if('sal' in d)openForm({t:'in',c:'salaire',a:cfg.salary,m:'Salaire de '+MOIS[+cur.slice(5)-1].toLowerCase()});
  else if(d.quick){const c=cfg.charges.find(x=>x.id===d.quick);const t={id:uid(),t:'out',a:c.perDay,c:c.id,m:'',d:today(),at:Date.now()};addTx(t);toast(c.name+' : '+fmt(c.perDay)+' ajoutés.',()=>{delTx(t.id);render()})}
  else if(d.pay){const k=calc(cur),c=k.ch.find(x=>x.id===d.pay);openForm({t:'out',c:c.id,a:c.kind==='unique'?Math.max(0,c.amount-c.spent):''})}
@@ -362,7 +365,7 @@ $('#imp').onclick=()=>$('#impf').click();
 $('#impf').addEventListener('change',async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
  try{const o=JSON.parse(await f.text());if(!o||typeof o.months!=='object')throw 0;let n=0;
   for(const m in o.months){if(!/^\d{4}-\d{2}$/.test(m))continue;const mo=clone(months[m]||{tx:[]});mo.tx=mo.tx||[];const ids=new Set(mo.tx.map(t=>t.id));
-   for(const t of (o.months[m].tx||[]))if(t&&t.id&&!ids.has(t.id)&&['in','out','save'].includes(t.t)&&+t.a>0&&/^\d{4}-\d{2}-\d{2}$/.test(t.d)){mo.tx.push(t);ids.add(t.id);n++}
+   for(const t of (o.months[m].tx||[]))if(t&&t.id&&!ids.has(t.id)&&['in','out','save','unsave'].includes(t.t)&&+t.a>0&&/^\d{4}-\d{2}-\d{2}$/.test(t.d)){mo.tx.push(t);ids.add(t.id);n++}
    if(o.months[m].start&&!mo.start)mo.start=o.months[m].start;setMonth(m,mo)}
   if(o.cfg&&Array.isArray(o.cfg.charges)){cfg=clone(o.cfg);put('config',cfg);draft=null}
   render();toast(n?n+' opération'+(n>1?'s':'')+' importée'+(n>1?'s':'')+'.':'Rien de nouveau à importer.')}
