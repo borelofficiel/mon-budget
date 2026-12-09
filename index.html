@@ -82,6 +82,7 @@ button,input,select{font:inherit;color:inherit}.num{font-variant-numeric:tabular
 .warn{color:var(--accT);font-weight:500;font-size:14px;margin:4px 0}.okk{color:var(--ok);font-size:14px;margin:4px 0}
 .wdays{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;font-size:14px;margin-bottom:4px}.rest{font-size:15px;margin:6px 0 2px}.rest b{font-weight:600}.wdays b{font-size:17px;font-weight:600}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.ends{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:10px 0 6px}.ends>div{background:var(--soft);border-radius:10px;padding:10px 12px}.ed{font-size:20px;font-weight:600;line-height:1.2;margin:2px 0}.ed.bad{color:var(--accT)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
 .chip{min-width:52px;min-height:40px;border-radius:9px;border:1px solid var(--line);background:var(--card);font-size:14px;cursor:pointer;font-variant-numeric:tabular-nums}
 .chip.p{background:var(--ink);color:var(--bg);border-color:var(--ink)}.chip.m{border-color:var(--acc);color:var(--accT);font-weight:600}.chip.f{opacity:.5;cursor:default}
@@ -174,6 +175,9 @@ const dl=d=>+d.slice(8)+' '+MC[+d.slice(5,7)-1];
 const HOL=['01-01','05-01','08-07','08-15','11-01','11-15','12-25'];
 const isWork=d=>{const w=d.getDay();return w>0&&w<6&&!HOL.includes(ymd(d).slice(5))};const isWE=d=>d.getDay()%6===0;
 const days=(a,b,f)=>{const r=[];for(const d=pd(a);ymd(d)<=b;d.setDate(d.getDate()+1))if(f(d))r.push(ymd(d));return r};
+const nextD=s=>{const d=pd(s);d.setDate(d.getDate()+1);return ymd(d)};
+const nthW=(from,n)=>{const d=pd(from);let last=null;for(let i=0;i<800&&n>0;i++){if(isWork(d)){n--;last=ymd(d)}d.setDate(d.getDate()+1)}return last};
+const wBetween=(a,b)=>days(nextD(a),b,isWork).length;
 const mEnd=m=>ymd(new Date(+m.slice(0,4),+m.slice(5),0));
 const shift=(m,k)=>{const d=new Date(+m.slice(0,4),+m.slice(5)-1+k,1);return ymd(d).slice(0,7)};
 const sum=a=>a.reduce((s,t)=>s+(t.a||0),0);const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -229,10 +233,12 @@ function calc(m){
  const ch=cfg.charges.map(c=>{const ts=tx.filter(t=>t.t==='out'&&t.c===c.id),o={...c,ts,spent:sum(ts),budget:c.amount};
   if(c.kind==='jour'){const wd=days(start,end,isWork),rem=wd.filter(d=>d>td);o.wd=wd.length;o.el=wd.length-rem.length;
    o.perDay=c.perDay||Math.round(c.amount/Math.max(1,wd.length));
-   {const pace=o.el>0&&o.spent>0?o.spent/o.el:0,rate=Math.max(o.perDay,pace);o.rate=rate;o.fast=pace>o.perDay;let left=c.amount-o.spent,last=null;const d=pd(td>=start?td:start);if(td>=start)d.setDate(d.getDate()+1);
-    for(let i=0;i<500&&rate>0&&left>=rate-0.5;i++){if(isWork(d)){left-=rate;last=ymd(d)}d.setDate(d.getDate()+1)}o.endD=last;o.leftEnd=left}
-   if(o.spent>=c.amount&&c.amount>0)o.out=(ts.map(t=>t.d).sort().pop());
-   else if(o.el>0&&o.spent>0){const p=o.spent/o.el;o.proj=o.spent+p*rem.length;if(o.proj>c.amount){let a=o.spent;for(const d of rem){a+=p;if(a>c.amount){o.out=d;break}}}}}
+   // date prévue : au rythme prévu, depuis le début du suivi
+   {const r=c.perDay||c.amount/Math.max(1,wd.length);o.planD=r>0&&c.amount>0?nthW(start,Math.ceil(c.amount/r-1e-9)):null}
+   // date réelle : au rythme moyen des dépenses déjà faites
+   o.pace=o.el>0&&o.spent>0?o.spent/o.el:0;
+   if(o.spent>=c.amount&&c.amount>0)o.out=ts.map(t=>t.d).sort().pop();
+   else if(o.pace>0&&td<=end)o.paceD=nthW(td>=start?nextD(td):start,Math.ceil((c.amount-o.spent)/o.pace-1e-9));}
   if(c.kind==='weekend'){const u=c.unit||500;o.unit=u;o.we=days(start,end,isWE);o.n=Math.min(o.we.length,Math.floor(c.amount/u));o.budget=o.n*u;o.diff=c.amount-o.budget;o.paid=new Set(ts.map(t=>t.d))}
   return o});
  const chBud=ch.reduce((s,c)=>s+c.budget,0),extra=ch.reduce((s,c)=>s+(c.diff||0),0);
@@ -261,9 +267,16 @@ function home(k){
  $('#cta').innerHTML=k.sal?'':`<div class="cta"><p style="flex:1 1 220px">Ton salaire n'est pas encore déclaré. Déclare-le pour lancer le mois et les rappels de tes charges.</p><button class="btn pri" data-sal>J'ai reçu mon salaire</button></div>`;
  const td=today();
  $('#charges').innerHTML=k.ch.map(c=>{const pct=Math.min(100,c.spent/Math.max(1,c.budget)*100);let b='';
-  if(c.kind==='jour'){const rt=`à ${fmt(c.rate)} par jour ouvrable${c.fast?' (ton rythme actuel, plus rapide que prévu)':''}`;
-   const msg=c.spent>=c.amount&&c.amount>0?`<p class="warn">Budget épuisé le ${dl(c.out)}</p>`:!c.endD?`<p class="warn">Il reste moins d'une journée de budget.</p>`:c.endD<k.end?`<p class="warn">Ton budget ${esc(c.name.toLowerCase())} tient jusqu'au ${dl(c.endD)}, ${rt}. Il manquera ${days(c.endD,k.end,isWork).length-1} jour(s) ouvrable(s) avant la fin du mois.</p>`:`<p class="okk">Ton budget ${esc(c.name.toLowerCase())} tient jusqu'au ${dl(c.endD)}, ${rt} : au-delà de la fin du mois.</p>`;
-   b=`<div class="wdays"><span><b class="num">${c.el}</b> jour${c.el>1?'s':''} ouvrable${c.el>1?'s':''} passé${c.el>1?'s':''}</span><span><b class="num">${c.wd-c.el}</b> restant${c.wd-c.el>1?'s':''}</span><span class="lbl">sur ${c.wd} · ${fmt(c.perDay)} par jour prévu</span></div><p class="rest">${c.amount-c.spent>=0?`Il te reste <b class="num">${fmt(c.amount-c.spent)}</b>${c.wd-c.el>0?` · soit <b class="num">${fmt((c.amount-c.spent)/(c.wd-c.el))}</b> par jour restant`:''}`:`Dépassé de <b class="num">${fmt(c.spent-c.amount)}</b>`}</p>${msg}<div class="acts">${c.perDay&&cfg.charges.find(x=>x.id===c.id).perDay?`<button class="btn sm" data-quick="${esc(c.id)}">+ ${fmt(c.perDay)} aujourd'hui</button>`:''}<button class="btn sm" data-pay="${esc(c.id)}">Ajouter</button></div>`}
+  if(c.kind==='jour'){const pl=n=>n>1?'s':'';
+   const real=c.out?[dl(c.out),'déjà tout dépensé',c.out<k.end]:c.paceD?[dl(c.paceD),`à ${fmt(c.pace)} par jour en moyenne`,c.paceD<k.end||(c.planD&&c.paceD<c.planD)]:td>k.end?['—','mois terminé',0]:['—','pas encore de dépense pour estimer',0];
+   const ends=`<div class="ends"><div><p class="lbl">Fin prévue de l'argent</p><p class="ed num">${c.planD?dl(c.planD):'—'}</p><p class="lbl">à ${fmt(c.perDay)} par jour ouvrable</p></div><div><p class="lbl">Fin selon tes dépenses</p><p class="ed num${real[2]?' bad':''}">${real[0]}</p><p class="lbl">${real[1]}</p></div></div>`;
+   let msg='';const e=c.out||c.paceD;
+   if(e){const parts=[];
+    if(c.paceD&&c.planD&&c.paceD!==c.planD){const n=c.paceD<c.planD?wBetween(c.paceD,c.planD):wBetween(c.planD,c.paceD);parts.push(c.paceD<c.planD?`À ce rythme, l'argent finit ${n} jour${pl(n)} ouvrable${pl(n)} plus tôt que prévu.`:`Tu dépenses moins que prévu : ${n} jour${pl(n)} ouvrable${pl(n)} de plus.`)}
+    const miss=e<k.end?wBetween(e,k.end):0;
+    if(miss)parts.push(`Il manquera ${miss} jour${pl(miss)} ouvrable${pl(miss)} avant la fin du mois.`);else if(c.paceD)parts.push('Tu tiens jusqu\'à la fin du mois.');
+    msg=`<p class="${miss||(c.paceD&&c.planD&&c.paceD<c.planD)?'warn':'okk'}">${parts.join(' ')}</p>`}
+   b=ends+`<div class="wdays"><span><b class="num">${c.el}</b> jour${c.el>1?'s':''} ouvrable${c.el>1?'s':''} passé${c.el>1?'s':''}</span><span><b class="num">${c.wd-c.el}</b> restant${c.wd-c.el>1?'s':''}</span><span class="lbl">sur ${c.wd} · ${fmt(c.perDay)} par jour prévu</span></div><p class="rest">${c.amount-c.spent>=0?`Il te reste <b class="num">${fmt(c.amount-c.spent)}</b>${c.wd-c.el>0?` · soit <b class="num">${fmt((c.amount-c.spent)/(c.wd-c.el))}</b> par jour restant`:''}`:`Dépassé de <b class="num">${fmt(c.spent-c.amount)}</b>`}</p>${msg}<div class="acts">${c.perDay&&cfg.charges.find(x=>x.id===c.id).perDay?`<button class="btn sm" data-quick="${esc(c.id)}">+ ${fmt(c.perDay)} aujourd'hui</button>`:''}<button class="btn sm" data-pay="${esc(c.id)}">Ajouter</button></div>`}
   else if(c.kind==='weekend'){b=`<div class="chips">${c.we.map(d=>{const p=c.paid.has(d),f=d>td;return`<button class="chip ${p?'p':f?'f':'m'}" data-off="${esc(c.id)}|${d}" ${p||f?'disabled':''} aria-label="${p?'Payé':f?'À venir':'Pas payé'} le ${dl(d)}">${pd(d).getDay()?'S':'D'} ${+d.slice(8)}</button>`}).join('')}</div><p class="lbl">${c.paid.size} sur ${c.n} versements de ${fmt(c.unit)}${c.diff>0?` · ${fmt(c.diff)} non utilisés ce mois`:''}. Touche un jour pour le marquer payé.</p>`}
   else{const last=c.ts.map(t=>t.d).sort().pop();b=c.spent>=c.amount?`<span class="tag ok">Payée le ${dl(last)}</span>`:`<div class="acts" style="align-items:center"><span class="tag no">${c.spent?'Reste '+fmt(c.amount-c.spent):'À payer'}</span><button class="btn sm" data-pay="${esc(c.id)}">Marquer payée</button></div>`}
   return`<div><div class="ch-h"><h3>${esc(c.name)}</h3><span class="num">${fmt(c.spent)} <span class="lbl">/ ${fmt(c.budget)}</span></span></div><div class="meter"><i class="${c.spent>c.budget?'over':''}" style="width:${pct}%"></i></div>${b}</div>`}).join('');
