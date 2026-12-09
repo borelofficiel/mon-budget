@@ -134,6 +134,7 @@ button,input,select{font:inherit;color:inherit}.num{font-variant-numeric:tabular
   <div id="slist"></div>
   <div class="acts" style="margin-top:14px"><button class="btn" id="sadd">+ Ajouter une charge</button><span style="flex:1"></span><button class="btn pri" id="ssave">Enregistrer les réglages</button></div>
  </div>
+ <div class="card"><h2>Mêmes données sur tous tes appareils</h2><div id="ghbox" style="margin-top:8px;display:grid;gap:8px"></div></div>
  <div class="card"><h2>Sauvegarde et transfert</h2><p class="lbl" style="margin-top:6px">Exporte tes données dans un fichier, puis importe-le dans un autre appareil (téléphone, ordinateur). L'import ajoute les opérations manquantes sans créer de doublons.</p>
   <div class="acts" style="margin-top:12px"><button class="btn" id="exp">Exporter mes données</button><button class="btn pri" id="imp">Importer un fichier</button><button class="btn" id="lnk">Copier un lien de transfert</button><input type="file" id="impf" accept=".json,application/json" hidden></div>
  </div>
@@ -202,13 +203,67 @@ const isCharge=id=>cfg.charges.some(c=>c.id===id);
 
 /* ---- stockage ---- */
 const LK='mon-budget-v1';
-try{const o=JSON.parse(localStorage.getItem(LK)||'null');if(o){if(o.cfg)cfg=o.cfg;months=o.months||{}}}catch(e){}
-const saveLocal=()=>{try{localStorage.setItem(LK,JSON.stringify({cfg,months}))}catch(e){}};
+// del : opérations supprimées (id → date), pour que la suppression se propage aux autres appareils
+// cfgU : date de la dernière modification des réglages
+let del={},cfgU=0;
+try{const o=JSON.parse(localStorage.getItem(LK)||'null');if(o){if(o.cfg)cfg=o.cfg;months=o.months||{};del=o.del||{};cfgU=o.cfgU||0}}catch(e){}
+const saveLocal=()=>{try{localStorage.setItem(LK,JSON.stringify({cfg,months,del,cfgU}))}catch(e){}schedSync()};
 const sync=(t,err)=>{const s=$('#sync');s.textContent=t;s.className='lbl'+(err?' err':'')};
 const qs={};
-function put(id,obj){saveLocal();if(!C)return;const body=clone(obj);
+function put(id,obj){if(id==='config')cfgU=Date.now();saveLocal();if(!C)return;const body=clone(obj);
  qs[id]=(qs[id]||Promise.resolve()).then(()=>C.doc(id).set(body)).catch(e=>sync("Enregistrement impossible pour l'instant ("+((e&&e.code)||'erreur')+'). Réessaie dans un moment.',1))}
+/* ---- synchronisation GitHub : un fichier data.json dans un dépôt privé ---- */
+const GK='mb-github',DEFREPO='borelofficiel/mon-portefeuille-donnees',GF='data.json';
+let gh=null;try{gh=JSON.parse(localStorage.getItem(GK)||'null')}catch(e){}
+let gSha=null,gBusy=false,gAgain=false,gTimer=null,gMute=false;
+const b64s=s=>{const b=new TextEncoder().encode(s);let r='';for(let i=0;i<b.length;i+=8192)r+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(r)};
+const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0)));
+const tsOf=t=>t.u||t.at||0;
+function canon(o){const ms={};Object.keys(o.months||{}).sort().forEach(m=>{const x=o.months[m];ms[m]={...(x.start?{start:x.start}:{}),tx:[...(x.tx||[])].sort((a,b)=>a.id<b.id?-1:1)}});
+ const dl={};Object.keys(o.del||{}).sort().forEach(k=>dl[k]=o.del[k]);return{cfg:o.cfg,cfgU:o.cfgU||0,months:ms,del:dl}}
+function mergeIn(r){
+ for(const id in (r.del||{}))del[id]=Math.max(del[id]||0,r.del[id]);
+ if((r.cfgU||0)>cfgU&&r.cfg&&Array.isArray(r.cfg.charges)){cfg=clone(r.cfg);cfgU=r.cfgU;draft=null}
+ const out={};
+ for(const m of new Set([...Object.keys(months),...Object.keys(r.months||{})])){const L=months[m]||{},R=(r.months||{})[m]||{},map=new Map();
+  for(const t of [...(L.tx||[]),...(R.tx||[])]){const p=map.get(t.id);if(!p||tsOf(t)>tsOf(p))map.set(t.id,t)}
+  const tx=[...map.values()].filter(t=>!(del[t.id]>tsOf(t))),start=L.start||R.start;
+  if(tx.length||start)out[m]=start?{start,tx}:{tx}}
+ months=out}
+const ghApi=(url,opt={})=>fetch('https://api.github.com/repos/'+gh.repo+url,{cache:'no-store',...opt,headers:{Authorization:'Bearer '+gh.token,Accept:'application/vnd.github+json'}});
+function schedSync(){if(!gh||gMute)return;clearTimeout(gTimer);gTimer=setTimeout(ghSync,1200)}
+async function ghSync(){if(!gh)return;if(gBusy){gAgain=true;return}gBusy=true;
+ try{for(let n=0;n<4;n++){
+  const g=await ghApi('/contents/'+GF);let remote=null;
+  if(g.status===200){const j=await g.json();gSha=j.sha;remote=JSON.parse(b64d(j.content.replace(/\s/g,'')))}
+  else if(g.status===404)gSha=null;else if(g.status===401||g.status===403)throw{auth:1};else throw{code:g.status};
+  const before=JSON.stringify(canon({cfg,cfgU,months,del}));if(remote)mergeIn(remote);
+  const st=canon({cfg,cfgU,months,del}),s=JSON.stringify(st);
+  if(s!==before){gMute=true;saveLocal();gMute=false;render(true)}
+  if(remote&&s===JSON.stringify(canon(remote))){done();break}
+  const p=await ghApi('/contents/'+GF,{method:'PUT',body:JSON.stringify({message:'Mise à jour '+new Date().toISOString(),content:b64s(JSON.stringify(st)),...(gSha?{sha:gSha}:{})})});
+  if(p.status===409||p.status===422)continue;if(p.status===401||p.status===403)throw{auth:1};if(!p.ok)throw{code:p.status};
+  gSha=(await p.json()).content.sha;done();break}}
+ catch(e){sync(e&&e.auth?"Synchronisation refusée : vérifie ton code d'accès GitHub dans Réglages.":navigator.onLine===false?'Hors ligne : tes modifications seront envoyées au retour du réseau.':"Synchronisation impossible pour l'instant ("+((e&&e.code)||'réseau')+').',1)}
+ gBusy=false;if(gAgain){gAgain=false;schedSync()}}
+function done(){sync('Synchronisé à '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+' · mêmes données sur ton téléphone et ton ordinateur')}
+async function ghConnect(token,repo){token=token.trim();repo=(repo||DEFREPO).trim();if(!token)return toast("Colle ton code d'accès GitHub.");
+ gh={token,repo};sync('Connexion à GitHub…');
+ try{const r=await ghApi('');if(!r.ok)throw r.status;localStorage.setItem(GK,JSON.stringify(gh));ghUI();await ghSync();toast('Synchronisation activée.')}
+ catch(e){gh=null;sync('');toast(e===401?"Code d'accès refusé par GitHub.":"Impossible d'accéder au dépôt "+repo+'. Vérifie le code et ses droits.')}}
+function ghUI(){const b=$('#ghbox');if(!b)return;
+ b.innerHTML=gh?`<p class="okk">Activée : tes données sont dans ton dépôt privé <b>${esc(gh.repo)}</b>.</p><p class="lbl">Pour ton téléphone : copie le lien de connexion, envoie-le-toi et ouvre-le une fois sur le téléphone. Ne le partage avec personne.</p><div class="acts"><button class="btn pri" id="ghlink">Copier le lien de connexion</button><button class="btn" id="ghnow">Synchroniser maintenant</button><button class="btn" id="ghoff">Déconnecter cet appareil</button></div>`
+ :`<p class="lbl">Colle ici ton code d'accès GitHub (token) pour avoir les mêmes données sur ton téléphone et ton ordinateur.</p><div class="srow" style="grid-template-columns:minmax(0,1fr) auto;border:0"><label class="fld">Code d'accès GitHub<input id="ghtok" type="password" autocomplete="off" placeholder="github_pat_…"></label><button class="btn pri" id="ghgo">Connecter</button></div>`}
+document.addEventListener('click',e=>{const id=e.target.id;
+ if(id==='ghgo')ghConnect($('#ghtok').value);
+ else if(id==='ghnow')ghSync();
+ else if(id==='ghoff'){localStorage.removeItem(GK);gh=null;ghUI();sync('Synchronisation désactivée sur cet appareil.')}
+ else if(id==='ghlink'){const u=location.href.split('#')[0]+'#connect='+b64s(JSON.stringify(gh)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  navigator.clipboard.writeText(u).then(()=>toast('Lien copié. Ouvre-le sur ton téléphone.'),()=>prompt('Copie ce lien et ouvre-le sur ton téléphone :',u))}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')ghSync()});
+addEventListener('online',()=>ghSync());setInterval(()=>{if(document.visibilityState==='visible')ghSync()},60000);
 async function init(){
+ if(gh){ghSync();return}
  for(let i=0;i<30&&!(window.claude&&window.claude.use);i++)await new Promise(r=>setTimeout(r,100));
  if(!(window.claude&&window.claude.use)){sync('Mode local : tes données restent sur cet appareil.');return}
  const tm=setTimeout(()=>sync('Connexion lente… tes données vont se synchroniser.'),10000);
@@ -315,7 +370,7 @@ function bilan(k){const by={};k.tx.filter(t=>t.t==='out'||t.t==='unsave').forEac
  <div class="card"><h2>D'où vient l'argent</h2>${rows(Object.entries(ib).sort((a,b)=>b[1]-a[1]),Math.max(1,...Object.values(ib)))}</div>`;
 }
 let draft=null;
-function sett(){draft=draft||clone(cfg);$('#ss').value=draft.salary;$('#sr').value=draft.saveAmt!=null?draft.saveAmt:Math.round(draft.salary*(draft.saveRate||10)/100);$('#slib').textContent='Argent libre fixe : '+fmt(draft.salary-draft.charges.reduce((s,c)=>s+c.amount,0)-(draft.saveAmt!=null?draft.saveAmt:Math.round(draft.salary*(draft.saveRate||10)/100)))+' par mois (salaire − charges fixes − épargne). Tes autres entrées ne changent ni l\'épargne ni l\'argent libre.';
+function sett(){ghUI();draft=draft||clone(cfg);$('#ss').value=draft.salary;$('#sr').value=draft.saveAmt!=null?draft.saveAmt:Math.round(draft.salary*(draft.saveRate||10)/100);$('#slib').textContent='Argent libre fixe : '+fmt(draft.salary-draft.charges.reduce((s,c)=>s+c.amount,0)-(draft.saveAmt!=null?draft.saveAmt:Math.round(draft.salary*(draft.saveRate||10)/100)))+' par mois (salaire − charges fixes − épargne). Tes autres entrées ne changent ni l\'épargne ni l\'argent libre.';
  $('#slist').innerHTML=draft.charges.map((c,i)=>`<div class="srow" data-i="${i}"><label class="fld">Nom<input class="sn" value="${esc(c.name)}"></label><label class="fld">Montant / mois<input class="sa" inputmode="numeric" value="${c.amount}"></label><label class="fld">Rythme<select class="sk">${KINDS.map(([v,l])=>`<option value="${v}"${v===c.kind?' selected':''}>${l}</option>`).join('')}</select></label><label class="fld">${c.kind==='weekend'?'Par versement':c.kind==='jour'?'Par jour (option)':'—'}<input class="sp" inputmode="numeric" value="${c.kind==='weekend'?(c.unit||500):c.kind==='jour'?(c.perDay||''):''}" ${c.kind==='unique'?'disabled':''}></label><button class="btn sm" data-sdel="${i}" aria-label="Retirer ${esc(c.name)}">Retirer</button></div>`).join('');}
 const N=v=>Number(String(v).replace(/[^\d]/g,''))||0;
 function readSett(){draft.salary=N($('#ss').value);draft.saveAmt=N($('#sr').value);
@@ -323,8 +378,8 @@ function readSett(){draft.salary=N($('#ss').value);draft.saveAmt=N($('#sr').valu
 
 /* ---- opérations ---- */
 function setMonth(m,mo){if(mo.tx.length||mo.start)months[m]=mo;else delete months[m];if(C&&!months[m])C.doc('m-'+m).delete().catch(()=>{});else put('m-'+m,mo);saveLocal()}
-function addTx(t){const m=t.d.slice(0,7),mo=clone(months[m]||{tx:[]});mo.tx=mo.tx||[];mo.tx.push(t);setMonth(m,mo);render()}
-function delTx(id){for(const m in months){const mo=clone(months[m]);const i=(mo.tx||[]).findIndex(t=>t.id===id);if(i>=0){const t=mo.tx.splice(i,1)[0];setMonth(m,mo);return t}}}
+function addTx(t){t.u=Date.now();delete del[t.id];const m=t.d.slice(0,7),mo=clone(months[m]||{tx:[]});mo.tx=mo.tx||[];mo.tx.push(t);setMonth(m,mo);render()}
+function delTx(id){for(const m in months){const mo=clone(months[m]);const i=(mo.tx||[]).findIndex(t=>t.id===id);if(i>=0){const t=mo.tx.splice(i,1)[0];del[id]=Date.now();setMonth(m,mo);return t}}}
 function findTx(id){for(const m in months){const t=(months[m].tx||[]).find(t=>t.id===id);if(t)return t}}
 let tt;function toast(msg,u){$('#tmsg').textContent=msg;undo=u||null;$('#tundo').hidden=!u;$('#toast').hidden=false;clearTimeout(tt);tt=setTimeout(()=>$('#toast').hidden=true,5000)}
 function cats(t,sel){const l=t==='in'?INC:t==='save'?[['epargne','Épargne']]:[...cfg.charges.map(c=>[c.id,c.name]),...OUTC];
@@ -372,10 +427,11 @@ $('#impf').addEventListener('change',async e=>{const f=e.target.files[0];e.targe
  try{importData(JSON.parse(await f.text()))}catch(err){toast("Ce fichier n'est pas une sauvegarde de Mon portefeuille.")}});
 /* lien de transfert : les données sont après le #, jamais envoyées au serveur */
 const b64e=s=>{const b=new TextEncoder().encode(s);let r='';for(let i=0;i<b.length;i+=8192)r+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(r).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
-const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0)));
 $('#lnk').onclick=async()=>{const u=location.href.split('#')[0]+'#import='+b64e(JSON.stringify({app:'mon-budget',v:1,cfg,months}));
  try{await navigator.clipboard.writeText(u);toast('Lien copié. Ouvre-le sur ton autre appareil.')}catch(e){prompt('Copie ce lien et ouvre-le sur ton autre appareil :',u)}};
-function hashImport(){const h=location.hash;if(!h.startsWith('#import='))return;history.replaceState(null,'',location.pathname+location.search);
+function hashImport(){const h=location.hash;if(h.startsWith('#connect=')){history.replaceState(null,'',location.pathname+location.search);
+  try{const o=JSON.parse(b64d(h.slice(9)));ghConnect(o.token,o.repo)}catch(e){toast("Ce lien de connexion n'est pas valide.")}return}
+ if(!h.startsWith('#import='))return;history.replaceState(null,'',location.pathname+location.search);
  try{importData(JSON.parse(b64d(h.slice(8))))}catch(e){toast("Ce lien de transfert n'est pas valide.")}}
 addEventListener('hashchange',hashImport);
 const TH=[['','Auto'],['light','Clair'],['dark','Sombre']];
